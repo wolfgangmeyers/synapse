@@ -104,6 +104,19 @@ Users can open Provider Settings, view built-in providers alongside user-configu
   - Associated models are purged from the catalog.
   - ModelPicker no longer offers those models.
 
+### Scenario: [DMP-007] Subagent launches from a keyless custom provider agent
+- **User Goal**: Keep running the parent workflow when a turn calls the `subagent` tool.
+- **Given**:
+  - A keyless custom provider (no API key configured) is registered and selected as the router model.
+  - The parent agent is running a turn with that custom model.
+- **When**:
+  - The parent calls the `subagent` tool.
+- **Then**:
+  - The child session resolves to the same custom model and reaches the configured endpoint with the same wire request as a top-level turn (no credential-resolution error such as `No API key for provider`).
+  - The child completes (or fails with a request-level error), never with an `clientAPIKey`/credential-resolution failure.
+  - The parent receives the normal `subagent-completed-%`/`subagent-failed-%` mailbox notice and child result, identical to the built-in provider path.
+
+
 ---
 
 ## Section 4: Automated E2E Verification Matrix
@@ -114,5 +127,8 @@ Users can open Provider Settings, view built-in providers alongside user-configu
 | `DMP-002` | Add custom provider with model discovery | `tests/e2e/dynamic-model-providers.spec.ts` | `adds custom provider and discovers models from mock endpoint` |
 | `DMP-003` | Add custom provider with manual model entry | `tests/e2e/dynamic-model-providers.spec.ts` | `adds custom provider with manual models on discovery failure` |
 | `DMP-004` | Set custom model as router default | `tests/e2e/dynamic-model-providers.spec.ts` | `saves custom model as default and preserves on reload` |
-| `DMP-005` | Agent turn execution via custom provider | `tests/e2e/dynamic-model-providers.spec.ts` | `streams agent turn from mock OpenAI compatible custom endpoint` |
+| `DMP-005` | Agent turn execution via custom provider | **Missing — Playwright scenario not yet present** | **Gap**: no test case exists in `tests/e2e/dynamic-model-providers.spec.ts` today; see `tests/e2e/dynamic-model-providers.spec.ts` (covers DMP-001/002/003/004/006 only) |
 | `DMP-006` | Delete custom provider | `tests/e2e/dynamic-model-providers.spec.ts` | `deletes custom provider and cascades model removal from picker` |
+| `DMP-007` | Subagent launches from a keyless custom provider agent | `router-proxy/internal/managed/subagent_custom_provider_test.go` (Go integration; described above) | `TestSubagentCustomProviderChildReachesEndpoint` |
+
+> **Follow-up (deferred)**: a full Playwright e2e for DMP-007 (and the missing DMP-005 scenario) still needs a custom-provider SSE-driving harness today only supported for the Codex protocol; tracked here rather than faked.
