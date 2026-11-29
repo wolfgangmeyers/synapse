@@ -472,6 +472,26 @@ func (m *Manager) resolveSubagentModel(record store.ManagedAgentRecord) (*ai.Mod
 				}
 				return m.streamEmbeddedCodexWith401Rotation(requestCtx, requestModel, transcript, opts, &used)
 			}
+		} else {
+			// Match the top-level session: every provider not handled above
+			// (custom keyless providers included) gets the dummy "none" key so
+			// the child reaches the endpoint and fails with a request-level
+			// error instead of a credential-resolution error. The registered
+			// model already carries its own headers (e.g. Bearer none).
+			stream = func(requestCtx context.Context, requestModel *ai.Model, transcript ai.TranscriptContext, opts *ai.SimpleStreamOptions) *ai.AssistantMessageEventStream {
+				if opts == nil {
+					opts = &ai.SimpleStreamOptions{}
+				} else {
+					copyOpts := *opts
+					opts = &copyOpts
+				}
+				if opts.APIKey == "" {
+					opts.APIKey = "none"
+				}
+				return ai.StreamSimple(requestCtx, requestModel, ai.Context{
+					Messages: transcript.Messages,
+				}, opts)
+			}
 		}
 	}
 	return model, stream, nil
