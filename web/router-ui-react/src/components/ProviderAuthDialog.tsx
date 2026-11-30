@@ -329,7 +329,19 @@ export function ProviderAuthDialog({ open, client, prompt, refreshKey = 0, onClo
         ...(customApiKey.trim() ? { api_key: customApiKey.trim() } : {}),
       });
       if (res.models && res.models.length > 0) {
-        setDiscoveredModels(res.models);
+        const discoveredIds = new Set(res.models.map((m) => m.id));
+        setDiscoveredModels((prev) => {
+          // Carry over per-model flags and manual-only entries across re-discovery:
+          // the endpoint hardcodes supports_images: false and would silently reset
+          // ticked flags and drop manually added models.
+          const flagById = new Map(prev.map((m) => [m.id, m.supports_images]));
+          const merged = res.models.map((m) => {
+            const prior = flagById.get(m.id);
+            return prior === undefined ? m : { ...m, supports_images: prior };
+          });
+          const manual = prev.filter((m) => !discoveredIds.has(m.id));
+          return [...merged, ...manual];
+        });
       } else {
         setCustomFormError("No models were discovered from this endpoint. You can add model IDs manually below.");
       }
@@ -355,6 +367,7 @@ export function ProviderAuthDialog({ open, client, prompt, refreshKey = 0, onClo
         context_window: 131072,
         max_tokens: 8192,
         supports_tools: true,
+        supports_images: false,
       },
     ]);
     setManualModelInput("");
@@ -362,6 +375,10 @@ export function ProviderAuthDialog({ open, client, prompt, refreshKey = 0, onClo
 
   const handleRemoveModel = (id: string): void => {
     setDiscoveredModels((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const handleToggleModelImages = (id: string, value: boolean): void => {
+    setDiscoveredModels((prev) => prev.map((m) => (m.id === id ? { ...m, supports_images: value } : m)));
   };
 
   const handleSaveCustomProvider = async (e: React.FormEvent): Promise<void> => {
@@ -481,7 +498,18 @@ export function ProviderAuthDialog({ open, client, prompt, refreshKey = 0, onClo
                 <ul className="custom-models-list" style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: "4px" }}>
                   {discoveredModels.map((m) => (
                     <li key={m.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: "var(--canvas)", padding: "6px 10px", borderRadius: "8px" }}>
-                      <span>{m.display_name || m.id}</span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+                        <span>{m.display_name || m.id}</span>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "var(--text-muted)", cursor: "pointer", userSelect: "none" }}>
+                          Images
+                          <input
+                            type="checkbox"
+                            checked={m.supports_images}
+                            onChange={(e) => handleToggleModelImages(m.id, e.target.checked)}
+                            aria-label={`Images support for ${m.display_name || m.id}`}
+                          />
+                        </label>
+                      </span>
                       <button
                         type="button"
                         className="icon-btn-round danger"

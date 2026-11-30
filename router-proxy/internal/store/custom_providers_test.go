@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -228,3 +229,130 @@ func TestCustomProviderSubagentAdmission(t *testing.T) {
 	require.False(t, admitted)
 }
 
+func TestCustomProviders_SupportsImages(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "test_custom_providers_supports_images.db")
+	s, err := Open(ctx, path, Options{})
+	require.NoError(t, err)
+	defer s.Close()
+
+	p := CustomProviderRecord{
+		ID:       "image-ollama",
+		Label:    "Image Ollama",
+		BaseURL:  "http://127.0.0.1:11434/v1",
+		Protocol: "openai-compatible",
+		Enabled:  true,
+	}
+	models := []CustomProviderModelRecord{
+		{
+			ID:             "vision-model",
+			DisplayName:    "Vision Model",
+			ContextWindow:  131072,
+			MaxTokens:      8192,
+			SupportsTools:  true,
+			SupportsImages: true,
+		},
+		{
+			ID:            "text-model",
+			DisplayName:   "Text Model",
+			ContextWindow: 131072,
+			MaxTokens:     8192,
+			SupportsTools: true,
+		},
+	}
+	err = s.CreateCustomProvider(ctx, p, models)
+	require.NoError(t, err)
+
+	// Round-trip via GetCustomProvider
+	got, err := s.GetCustomProvider(ctx, "image-ollama")
+	require.NoError(t, err)
+	require.Len(t, got.Models, 2)
+	byID := map[string]CustomProviderModelRecord{}
+	for _, m := range got.Models {
+		byID[m.ID] = m
+	}
+	require.True(t, byID["vision-model"].SupportsImages)
+	require.False(t, byID["text-model"].SupportsImages)
+
+	// ListCustomProviders reads it back
+	providers, err := s.ListCustomProviders(ctx)
+	require.NoError(t, err)
+	require.Len(t, providers, 1)
+	listedByID := map[string]CustomProviderModelRecord{}
+	for _, m := range providers[0].Models {
+		listedByID[m.ID] = m
+	}
+	require.True(t, listedByID["vision-model"].SupportsImages)
+	require.False(t, listedByID["text-model"].SupportsImages)
+
+	// ListActiveCustomModels reads it back
+	active, err := s.ListActiveCustomModels(ctx)
+	require.NoError(t, err)
+	require.Len(t, active, 2)
+	activeByID := map[string]CustomProviderModelRecord{}
+	for _, m := range active {
+		activeByID[m.ID] = m
+	}
+	require.True(t, activeByID["vision-model"].SupportsImages)
+	require.False(t, activeByID["text-model"].SupportsImages)
+
+	// Update toggles it
+	models[0].SupportsImages = false
+	models[1].SupportsImages = true
+	err = s.UpdateCustomProvider(ctx, p, models)
+	require.NoError(t, err)
+
+	updated, err := s.GetCustomProvider(ctx, "image-ollama")
+	require.NoError(t, err)
+	updatedByID := map[string]CustomProviderModelRecord{}
+	for _, m := range updated.Models {
+		updatedByID[m.ID] = m
+	}
+	require.False(t, updatedByID["vision-model"].SupportsImages)
+	require.True(t, updatedByID["text-model"].SupportsImages)
+
+	active, err = s.ListActiveCustomModels(ctx)
+	require.NoError(t, err)
+	require.Len(t, active, 2)
+	activeByID = map[string]CustomProviderModelRecord{}
+	for _, m := range active {
+		activeByID[m.ID] = m
+	}
+	require.False(t, activeByID["vision-model"].SupportsImages)
+	require.True(t, activeByID["text-model"].SupportsImages)
+}
+
+func TestCustomProviders_SupportsImagesMigrationFromPreExistingDb(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "test_custom_providers_pre138.db")
+	migrations := DefaultMigrations()
+	// Open only the migrations that existed before migration 138, reproducing the
+	// schema a record written before the supports_images column existed would have.
+	old, err := Open(ctx, path, Options{Migrations: migrations[:migrationIndex(t, migrations, "138_custom_provider_models_supports_images")]})
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	created := formatTimestamp(now)
+	// Insert pre-138 records via raw SQL: the store's own create/update paths write
+	// supports_images, which the pre-138 schema does not have.
+	_, err = old.db.ExecContext(ctx, `INSERT INTO custom_providers (id, label, base_url, protocol, enabled, created_at, updated_at) VALUES ('pre138-ollama', 'Pre-138 Ollama', 'http://127.0.0.1:11434/v1', 'openai-compatible', 1, ?, ?)`, created, created)
+	require.NoError(t, err)
+	_, err = old.db.ExecContext(ctx, `INSERT INTO custom_provider_models (id, provider_id, display_name, context_window, max_tokens, supports_tools, created_at, updated_at) VALUES ('legacy-vision', 'pre138-ollama', 'Legacy Vision', 131072, 8192, 1, ?, ?)`, created, created)
+	require.NoError(t, err)
+	require.NoError(t, old.Close())
+
+	// Re-open with the full migration list; the pre-existing record must read back
+	// with the supports_images flag off (default 0), never silently flipped on.
+	s, err := Open(ctx, path, Options{})
+	require.NoError(t, err)
+	defer s.Close()
+	got, err := s.GetCustomProvider(ctx, "pre138-ollama")
+	require.NoError(t, err)
+	require.Len(t, got.Models, 1)
+	require.True(t, got.Models[0].SupportsTools)
+	require.False(t, got.Models[0].SupportsImages)
+	// ListActiveCustomModels must return the same default-off record.
+	active, err := s.ListActiveCustomModels(ctx)
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+	require.False(t, active[0].SupportsImages)
+}

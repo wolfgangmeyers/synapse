@@ -33,25 +33,26 @@ func encryptSecret(plaintext string) (*string, error) {
 
 // CustomProviderModelResponse represents a model returned in HTTP responses.
 type CustomProviderModelResponse struct {
-	ID            string `json:"id"`
-	DisplayName   string `json:"display_name"`
-	ContextWindow int    `json:"context_window"`
-	MaxTokens     int    `json:"max_tokens"`
-	SupportsTools bool   `json:"supports_tools"`
+	ID             string `json:"id"`
+	DisplayName    string `json:"display_name"`
+	ContextWindow  int    `json:"context_window"`
+	MaxTokens      int    `json:"max_tokens"`
+	SupportsTools  bool   `json:"supports_tools"`
+	SupportsImages bool   `json:"supports_images"`
 }
 
 // CustomProviderResponse represents a provider formatted for JSON responses.
 type CustomProviderResponse struct {
-	ID            string                        `json:"id"`
-	Label         string                        `json:"label"`
-	BaseURL       string                        `json:"base_url"`
-	Protocol      string                        `json:"protocol"`
-	Enabled       bool                          `json:"enabled"`
-	HasAPIKey     bool                          `json:"has_api_key"`
-	APIKeyMasked  string                        `json:"api_key_masked,omitempty"`
-	Models        []CustomProviderModelResponse `json:"models"`
-	CreatedAt     string                        `json:"created_at"`
-	UpdatedAt     string                        `json:"updated_at"`
+	ID           string                        `json:"id"`
+	Label        string                        `json:"label"`
+	BaseURL      string                        `json:"base_url"`
+	Protocol     string                        `json:"protocol"`
+	Enabled      bool                          `json:"enabled"`
+	HasAPIKey    bool                          `json:"has_api_key"`
+	APIKeyMasked string                        `json:"api_key_masked,omitempty"`
+	Models       []CustomProviderModelResponse `json:"models"`
+	CreatedAt    string                        `json:"created_at"`
+	UpdatedAt    string                        `json:"updated_at"`
 }
 
 type customProviderCreateOrUpdateRequest struct {
@@ -95,11 +96,12 @@ func formatCustomProviderResponse(p *store.CustomProviderWithModels) CustomProvi
 	models := make([]CustomProviderModelResponse, 0, len(p.Models))
 	for _, m := range p.Models {
 		models = append(models, CustomProviderModelResponse{
-			ID:            m.ID,
-			DisplayName:   m.DisplayName,
-			ContextWindow: m.ContextWindow,
-			MaxTokens:     m.MaxTokens,
-			SupportsTools: m.SupportsTools,
+			ID:             m.ID,
+			DisplayName:    m.DisplayName,
+			ContextWindow:  m.ContextWindow,
+			MaxTokens:      m.MaxTokens,
+			SupportsTools:  m.SupportsTools,
+			SupportsImages: m.SupportsImages,
 		})
 	}
 
@@ -212,12 +214,13 @@ func (r *Router) handleCustomProvidersCollection(w http.ResponseWriter, req *htt
 				maxTok = store.DefaultCustomModelMaxTokens
 			}
 			modelsRec = append(modelsRec, store.CustomProviderModelRecord{
-				ID:            mID,
-				ProviderID:    parsed.ID,
-				DisplayName:   dispName,
-				ContextWindow: ctxWin,
-				MaxTokens:     maxTok,
-				SupportsTools: m.SupportsTools,
+				ID:             mID,
+				ProviderID:     parsed.ID,
+				DisplayName:    dispName,
+				ContextWindow:  ctxWin,
+				MaxTokens:      maxTok,
+				SupportsTools:  m.SupportsTools,
+				SupportsImages: m.SupportsImages,
 			})
 		}
 
@@ -346,12 +349,13 @@ func (r *Router) handleCustomProviderItem(w http.ResponseWriter, req *http.Reque
 				maxTok = store.DefaultCustomModelMaxTokens
 			}
 			modelsRec = append(modelsRec, store.CustomProviderModelRecord{
-				ID:            mID,
-				ProviderID:    id,
-				DisplayName:   dispName,
-				ContextWindow: ctxWin,
-				MaxTokens:     maxTok,
-				SupportsTools: m.SupportsTools,
+				ID:             mID,
+				ProviderID:     id,
+				DisplayName:    dispName,
+				ContextWindow:  ctxWin,
+				MaxTokens:      maxTok,
+				SupportsTools:  m.SupportsTools,
+				SupportsImages: m.SupportsImages,
 			})
 		}
 
@@ -501,11 +505,12 @@ func (r *Router) handleCustomProvidersDiscover(w http.ResponseWriter, req *http.
 			continue
 		}
 		models = append(models, CustomProviderModelResponse{
-			ID:            mID,
-			DisplayName:   mID,
-			ContextWindow: 131072,
-			MaxTokens:     8192,
-			SupportsTools: true,
+			ID:             mID,
+			DisplayName:    mID,
+			ContextWindow:  131072,
+			MaxTokens:      8192,
+			SupportsTools:  true,
+			SupportsImages: false,
 		})
 	}
 

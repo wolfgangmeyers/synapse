@@ -301,3 +301,145 @@ func TestCustomProviders_HTTP_Discover(t *testing.T) {
 	resp.Body.Close()
 	require.Equal(t, "discovery_failed", errResp["code"])
 }
+
+func TestCustomProviders_HTTP_SupportsImages(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "router.sqlite")
+
+	durable, err := store.Open(ctx, dbPath, store.Options{})
+	require.NoError(t, err)
+	defer durable.Close()
+
+	router, err := New(Options{
+		Store: durable,
+		Host:  "127.0.0.1",
+		Port:  8765,
+	})
+	require.NoError(t, err)
+	defer router.Close(ctx)
+
+	server := httptest.NewServer(router)
+	defer server.Close()
+
+	// 1. POST create with supports_images
+	createPayload := map[string]any{
+		"id":       "image-ollama",
+		"label":    "Image Ollama",
+		"base_url": "http://127.0.0.1:11434/v1",
+		"enabled":  true,
+		"models": []map[string]any{
+			{
+				"id":              "vision-model",
+				"display_name":    "Vision Model",
+				"context_window":  131072,
+				"max_tokens":      8192,
+				"supports_tools":  true,
+				"supports_images": true,
+			},
+			{
+				"id":              "text-model",
+				"display_name":    "Text Model",
+				"context_window":  131072,
+				"max_tokens":      8192,
+				"supports_tools":  true,
+				"supports_images": false,
+			},
+		},
+	}
+	createBytes, _ := json.Marshal(createPayload)
+
+	resp, err := http.Post(server.URL+"/v1/custom-providers", "application/json", bytes.NewReader(createBytes))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var createdResp map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&createdResp))
+	resp.Body.Close()
+
+	createdModels := createdResp["custom_provider"].(map[string]any)["models"].([]any)
+	require.Len(t, createdModels, 2)
+	createdByID := map[string]map[string]any{}
+	for _, m := range createdModels {
+		mm := m.(map[string]any)
+		createdByID[mm["id"].(string)] = mm
+	}
+	require.Equal(t, true, createdByID["vision-model"]["supports_images"])
+	require.Equal(t, false, createdByID["text-model"]["supports_images"])
+
+	// 2. GET returns it (both directions)
+	resp, err = http.Get(server.URL + "/v1/custom-providers/image-ollama")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var getResp map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&getResp))
+	resp.Body.Close()
+	for _, m := range getResp["custom_provider"].(map[string]any)["models"].([]any) {
+		mm := m.(map[string]any)
+		if mm["id"] == "vision-model" {
+			require.Equal(t, true, mm["supports_images"])
+		}
+		if mm["id"] == "text-model" {
+			require.Equal(t, false, mm["supports_images"])
+		}
+	}
+
+	// 3. PUT update with flipped values
+	updatePayload := map[string]any{
+		"label": "Image Ollama Updated",
+		"models": []map[string]any{
+			{
+				"id":              "vision-model",
+				"display_name":    "Vision Model",
+				"context_window":  131072,
+				"max_tokens":      8192,
+				"supports_tools":  true,
+				"supports_images": false,
+			},
+			{
+				"id":              "text-model",
+				"display_name":    "Text Model",
+				"context_window":  131072,
+				"max_tokens":      8192,
+				"supports_tools":  true,
+				"supports_images": true,
+			},
+		},
+	}
+	updateBytes, _ := json.Marshal(updatePayload)
+	req, err := http.NewRequest(http.MethodPut, server.URL+"/v1/custom-providers/image-ollama", bytes.NewReader(updateBytes))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err = http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var updateResp map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&updateResp))
+	resp.Body.Close()
+	for _, m := range updateResp["custom_provider"].(map[string]any)["models"].([]any) {
+		mm := m.(map[string]any)
+		if mm["id"] == "vision-model" {
+			require.Equal(t, false, mm["supports_images"])
+		}
+		if mm["id"] == "text-model" {
+			require.Equal(t, true, mm["supports_images"])
+		}
+	}
+
+	// 4. GET confirms persistence after update
+	resp, err = http.Get(server.URL + "/v1/custom-providers/image-ollama")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var getResp2 map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&getResp2))
+	resp.Body.Close()
+	for _, m := range getResp2["custom_provider"].(map[string]any)["models"].([]any) {
+		mm := m.(map[string]any)
+		if mm["id"] == "vision-model" {
+			require.Equal(t, false, mm["supports_images"])
+		}
+		if mm["id"] == "text-model" {
+			require.Equal(t, true, mm["supports_images"])
+		}
+	}
+}
