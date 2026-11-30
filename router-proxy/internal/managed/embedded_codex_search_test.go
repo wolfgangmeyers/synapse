@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 )
 
 func TestEmbeddedCodexSearch_ExecuteSuccess(t *testing.T) {
+	t.Setenv("OPENAI_CODEX_SEARCH_MODEL", "")
 	var capturedAuth string
 	var capturedAccountID string
 	var capturedBeta string
@@ -81,7 +83,7 @@ data: [DONE]
 	require.Equal(t, "responses=experimental", capturedBeta)
 
 	require.NotNil(t, capturedBody)
-	require.Equal(t, "gpt-5.5", capturedBody["model"])
+	require.Equal(t, "gpt-6.1-terra", capturedBody["model"])
 	require.Equal(t, false, capturedBody["store"])
 	require.Equal(t, true, capturedBody["stream"])
 
@@ -90,6 +92,80 @@ data: [DONE]
 	require.Contains(t, res, "### Sources")
 	require.Contains(t, res, "[Go 1.25 Release Milestones](https://go.dev/doc/go1.25)")
 	require.Contains(t, res, "*Search queries: Go 1.25 release date*")
+}
+
+// These cases exercise the actual HTTP payload, with process environment changes
+// deliberately kept sequential.
+func TestEmbeddedCodexSearch_OutboundModel(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		override string
+		unset    bool
+		want     string
+		reject   bool
+	}{
+		{name: "unset", unset: true, want: "gpt-6.1-terra"},
+		{name: "empty", want: "gpt-6.1-terra"},
+		{name: "spaces", override: "   ", want: "gpt-6.1-terra"},
+		{name: "tabs_newlines", override: "\t\n", want: "gpt-6.1-terra"},
+		{name: "padded_custom", override: " \tsearch-custom\n ", want: "search-custom"},
+		{name: "rejected_default", unset: true, want: "gpt-6.1-terra", reject: true},
+		{name: "rejected_override", override: "  search-unavailable  ", want: "search-unavailable", reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OPENAI_CODEX_SEARCH_MODEL", tc.override)
+			if tc.unset {
+				require.NoError(t, os.Unsetenv("OPENAI_CODEX_SEARCH_MODEL"))
+			}
+			tmpDir := t.TempDir()
+			t.Setenv("HOME", tmpDir)
+			authBytes, err := json.Marshal(map[string]any{
+				"openai-codex": map[string]any{
+					"access":  "test-search-token",
+					"expires": time.Now().Add(time.Hour).UnixMilli(),
+				},
+			})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "auth.json"), authBytes, 0600))
+
+			var mu sync.Mutex
+			var requests int
+			var capturedModel any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload map[string]any
+				decodeErr := json.NewDecoder(r.Body).Decode(&payload)
+				mu.Lock()
+				requests++
+				capturedModel = payload["model"]
+				mu.Unlock()
+				if decodeErr != nil {
+					http.Error(w, decodeErr.Error(), http.StatusBadRequest)
+					return
+				}
+				if tc.reject {
+					http.Error(w, "selected search model is unavailable", http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"Search answer."}`+"\n\n")
+			}))
+			defer server.Close()
+			t.Setenv("OPENAI_CODEX_API_URL", server.URL)
+			mgr := &Manager{config: Config{PiAgentDir: tmpDir}}
+			result, err := mgr.executeCodexSearch(context.Background(), "query", "", nil)
+			if tc.reject {
+				require.ErrorContains(t, err, "codex search api error (400): selected search model is unavailable")
+				require.Empty(t, result)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, "Search answer.", result)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			require.Equal(t, 1, requests, "search must not retry or substitute another model")
+			require.Equal(t, tc.want, capturedModel)
+		})
+	}
 }
 
 func TestEmbeddedCodexSearch_ToolExecute_Success(t *testing.T) {

@@ -223,6 +223,7 @@ async function stopRouterChild(child: ChildProcess, signal: NodeJS.Signals = "SI
 
 export async function startIsolatedRouter(options: {
   repoRoot: string;
+  buildOverlayFixture?: Record<string, string>;
   routerExecutableFixture?: string;
   onRouterSpawnFixture?: (child: ChildProcess) => void;
   startupTimeoutFixtureMs?: number;
@@ -231,6 +232,8 @@ export async function startIsolatedRouter(options: {
   testClock?: boolean;
   embedded?: { endpoint: string; signedOut?: boolean; kbDir?: (home: string) => string; omitGoogle?: boolean };
   codexCredentialPath?: string;
+  // Search owns a separate HTTP client; never inherit workstation endpoint/model settings.
+  codexSearch?: { endpoint: string; model?: string; authenticated?: boolean; configuredPiDir?: boolean };
   fakeEmbeddedCatalog?: boolean;
   restartCodexConsumerFixture?: boolean;
   backgroundExpiryInterval?: string;
@@ -258,15 +261,19 @@ export async function startIsolatedRouter(options: {
 
   // The count-retention fixture changes only the compiled source, never production configuration.
   let overlayArgs: string[] = [];
+  const overlayReplacements = { ...options.buildOverlayFixture };
   if (options.backgroundCountRetentionFixture) {
     const source = join(routerProxyDir, "internal/managed/background_bash_lifecycle.go");
     const original = await readFile(source, "utf8");
     const needle = "BackgroundBashMaxRecords     = 256";
     if (original.split(needle).length !== 2) throw new Error("count-retention overlay requires exactly one matching production limit");
     const replacement = join(root, "background_bash_lifecycle.go");
-    const overlay = join(root, "overlay.json");
     await writeFile(replacement, original.replace(needle, "BackgroundBashMaxRecords     = 3"));
-    await writeFile(overlay, JSON.stringify({ Replace: { [source]: replacement } }));
+    overlayReplacements[source] = replacement;
+  }
+  if (Object.keys(overlayReplacements).length) {
+    const overlay = join(root, "build-overlay.json");
+    await writeFile(overlay, JSON.stringify({ Replace: overlayReplacements }));
     overlayArgs = [`-overlay=${overlay}`];
   }
   if (!options.routerExecutableFixture) await buildGo(["build", ...overlayArgs, ...(options.embedded ? [`-tags=embedded_restart_test_only${options.capacityFixture ? ",claude_capacity_test_only" : ""}${options.mcpQueueFixture ? ",claude_mcp_queue_test_only" : ""}`] : []), "-o", binaryPath, "./cmd/mailbox-router"], routerProxyDir, "mailbox-router", options.buildTimeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS);
@@ -289,7 +296,7 @@ export async function startIsolatedRouter(options: {
 
   {
     const home = join(root, "managed-home");
-    const piAgentDir = join(home, ".pi", "agent");
+    const piAgentDir = options.codexSearch?.configuredPiDir ? join(root, "configured-pi") : join(home, ".pi", "agent");
     const sessionRoot = join(home, "sessions");
     const cwdRoot = join(root, "work");
     await mkdir(piAgentDir, { recursive: true, mode: 0o700 });
@@ -381,10 +388,17 @@ export async function startIsolatedRouter(options: {
       args[args.indexOf("--managed-manifest") + 1] = join(root, "manifest.json");
     }
     args.push("--codex-credential-path", join(privateDir, "codex.json"));
+    await mkdir(join(root, "managed-home/.pi/agent"), { recursive: true, mode: 0o700 });
     await writeFile(join(root, "managed-home/.pi/agent/auth.json"), JSON.stringify(options.embedded.omitGoogle ? {} : { google: { type: "api_key", key: "other-provider-test-secret" } }), { mode: 0o600 });
     await writeFile(join(root, "work/note.txt"), "terra harmless tool evidence", { mode: 0o600 });
   }
   if (options.codexCredentialPath) args.push("--codex-credential-path", options.codexCredentialPath);
+  if (options.codexSearch?.authenticated) {
+    const path = join(root, "managed-home/.pi/agent/auth.json");
+    const existing = JSON.parse(await readFile(path, "utf8"));
+    existing["openai-codex"] = { type: "oauth", access: "search-fixture-access", accountId: "search-fixture-account", expires: 4070908800000 };
+    await writeFile(path, JSON.stringify(existing), { mode: 0o600 });
+  }
 
   // Build tooling uses the caller environment; the router and its descendants
   // never receive machine credentials, cloud config, or Node preload hooks.
@@ -395,6 +409,8 @@ export async function startIsolatedRouter(options: {
     CLOUDSDK_CONFIG: join(root, "config", "gcloud"),
     ...(options.embedded ? { EMBEDDED_RESTART_FAKE_ENABLE: "1", EMBEDDED_RESTART_FAKE_ENDPOINT: options.embedded.endpoint } : {}),
     ...(options.embedded?.kbDir ? { MECHA_KB_DIR: options.embedded.kbDir(join(root, "managed-home")) } : {}),
+    ...(options.codexSearch ? { OPENAI_CODEX_API_URL: options.codexSearch.endpoint,
+      ...(options.codexSearch.model === undefined ? {} : { OPENAI_CODEX_SEARCH_MODEL: options.codexSearch.model }) } : {}),
   };
   if (options.capacityFixture) runtimeEnvironment = { ...runtimeEnvironment, MECHA_TEST_CLAUDE_CAPACITY_DIR: root };
   if (options.piReviewBarrier) runtimeEnvironment = { ...runtimeEnvironment, MECHA_PI_REVIEW_BARRIER: root };

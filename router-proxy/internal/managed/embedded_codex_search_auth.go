@@ -318,14 +318,6 @@ func (m *Manager) refreshCodexCandidate(ctx context.Context, cand *codexCandidat
 		return nil, err
 	}
 
-	// Update candidate struct
-	cand.access = refreshed.AccessToken
-	cand.refresh = refreshed.RefreshToken
-	if refreshed.AccountID != "" {
-		cand.accountID = refreshed.AccountID
-	}
-	cand.expiresAt = refreshed.ExpiresAt
-
 	// Update in-memory JSON structure
 	if cand.isCodex {
 		cand.tokenMap["access_token"] = refreshed.AccessToken
@@ -362,6 +354,15 @@ func (m *Manager) refreshCodexCandidate(ctx context.Context, cand *codexCandidat
 	if err := safeWriteAuthJSON(cand.path, cand.allJSON); err != nil {
 		return nil, fmt.Errorf("failed to persist refreshed codex tokens: %w", err)
 	}
+
+	// Publish refreshed scalars only after persistence succeeds, so a failed
+	// write leaves the original token, account and expiry available for fallback.
+	cand.access = refreshed.AccessToken
+	cand.refresh = refreshed.RefreshToken
+	if refreshed.AccountID != "" {
+		cand.accountID = refreshed.AccountID
+	}
+	cand.expiresAt = refreshed.ExpiresAt
 
 	return cand, nil
 }

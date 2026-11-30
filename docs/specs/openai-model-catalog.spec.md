@@ -9,7 +9,7 @@
 
 A user with an authenticated ChatGPT/Codex provider can explicitly select `gpt-6.1-terra`, launch an agent, and receive its response. Selection must resolve to an executable model, not a display-only entry. Existing defaults and saved selections stay unchanged.
 
-This contract covers the affected catalog, authentication projection, selection, and existing ChatGPT/Codex embedded execution path. It does not expand API-key `openai` embedded admission or execution, add providers, refresh the whole catalog, change search's hardcoded `gpt-5.5`, or introduce live account-entitlement discovery.
+This contract covers the affected catalog, authentication projection, selection, and existing ChatGPT/Codex embedded execution path. It does not expand API-key `openai` embedded admission or execution, add providers, refresh the whole catalog, define search model policy (owned by the dedicated [embedded Codex search specification](codex-search.spec.md), Draft), or introduce live account-entitlement discovery.
 
 ## 2. Core Invariants
 

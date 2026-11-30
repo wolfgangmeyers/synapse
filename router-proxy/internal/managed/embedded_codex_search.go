@@ -123,8 +123,13 @@ func (m *Manager) executeCodexSearch(ctx context.Context, query, instruction str
 		fullQuery = fmt.Sprintf("%s\n\nReference URLs:\n%s", fullQuery, strings.Join(urls, "\n"))
 	}
 
+	model := strings.TrimSpace(os.Getenv("OPENAI_CODEX_SEARCH_MODEL"))
+	if model == "" {
+		model = "gpt-6.1-terra"
+	}
+
 	payload := map[string]any{
-		"model":   "gpt-5.5",
+		"model":   model,
 		"store":   false,
 		"stream":  true,
 		"tools":   []any{map[string]any{"type": "web_search"}},
@@ -180,7 +185,6 @@ func (m *Manager) executeCodexSearch(ctx context.Context, query, instruction str
 
 	return parseCodexSearchResponse(resp.Body)
 }
-
 
 type codexSource struct {
 	title string

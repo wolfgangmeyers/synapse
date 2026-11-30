@@ -1,5 +1,7 @@
 # Behavioral Specification: Codex Search (`codex_search`)
 
+> **SUPERSEDED — historical proposals only.** See [Embedded Codex Search](codex-search.spec.md) for authoritative behavior and acceptance status. The historical router credential-store authentication and HTTP 401-triggered refresh proposals below are not the current implementation. The original notes, including their status label, are preserved for historical context, not as the current contract.
+
 ## Status
 Active / Proposed
 

@@ -357,3 +357,73 @@ func TestResolveCodexSearchToken_RefreshFailureWhenExpired(t *testing.T) {
 	require.Empty(t, accID)
 	require.False(t, m.hasCodexSearchAuth(context.Background()))
 }
+
+func TestResolveCodexSearchToken_RefreshPersistenceFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		expiry  time.Duration
+		wantErr bool
+	}{
+		{name: "expired original", expiry: -time.Minute, wantErr: true},
+		{name: "near-expiry original", expiry: 45 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			t.Setenv("HOME", tempDir)
+			authPath := filepath.Join(tempDir, "auth.json")
+			oldExp := time.Now().Add(tc.expiry)
+			oldJWT := makeTestJWT("acc-original", oldExp)
+			newJWT := makeTestJWT("acc-refreshed", time.Now().Add(time.Hour))
+			authContent := fmt.Sprintf(`{"openai-codex":{"access":%q,"refresh":"original-refresh","accountId":"acc-original","expires":%d}}`, oldJWT, oldExp.UnixMilli())
+			require.NoError(t, os.WriteFile(authPath, []byte(authContent), 0600))
+
+			mockOAuth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/oauth/token" || r.Method != http.MethodPost {
+					t.Errorf("unexpected OAuth request: %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				if err := r.ParseForm(); err != nil || r.FormValue("grant_type") != "refresh_token" || r.FormValue("refresh_token") != "original-refresh" {
+					t.Error("unexpected OAuth refresh form")
+					http.Error(w, "invalid refresh form", http.StatusBadRequest)
+					return
+				}
+				// The resolver has read the original file. Make its subsequent atomic
+				// replacement fail, even when the test runs with elevated privileges.
+				if err := os.Remove(authPath); err != nil {
+					t.Errorf("remove original auth file: %v", err)
+					http.Error(w, "fixture failure", http.StatusInternalServerError)
+					return
+				}
+				if err := os.Mkdir(authPath, 0700); err != nil {
+					t.Errorf("replace auth file with directory: %v", err)
+					http.Error(w, "fixture failure", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token": newJWT, "refresh_token": "refreshed-refresh", "expires_in": 3600,
+				})
+			}))
+			defer mockOAuth.Close()
+			origIssuer := codexOAuthIssuerBase
+			codexOAuthIssuerBase = mockOAuth.URL
+			defer func() { codexOAuthIssuerBase = origIssuer }()
+
+			m := &Manager{config: Config{PiAgentDir: tempDir}}
+			token, accountID, err := m.resolveCodexSearchToken(context.Background())
+			info, statErr := os.Stat(authPath)
+			require.NoError(t, statErr)
+			require.True(t, info.IsDir(), "OAuth must force a persistence failure")
+			if tc.wantErr {
+				require.ErrorContains(t, err, "failed to persist refreshed codex tokens")
+				require.Empty(t, token)
+				require.Empty(t, accountID)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, oldJWT, token, "fallback must use the original access token")
+				require.Equal(t, "acc-original", accountID, "fallback must use the original account")
+			}
+		})
+	}
+}
