@@ -16,26 +16,27 @@ const (
 
 // CustomProviderRecord represents an OpenAI-compatible custom model provider.
 type CustomProviderRecord struct {
-	ID                string    `json:"id"`
-	Label             string    `json:"label"`
-	BaseURL           string    `json:"base_url"`
-	Protocol          string    `json:"protocol"`
-	APIKeyCiphertext  *string   `json:"api_key_ciphertext,omitempty"`
-	Enabled           bool      `json:"enabled"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID               string    `json:"id"`
+	Label            string    `json:"label"`
+	BaseURL          string    `json:"base_url"`
+	Protocol         string    `json:"protocol"`
+	APIKeyCiphertext *string   `json:"api_key_ciphertext,omitempty"`
+	Enabled          bool      `json:"enabled"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // CustomProviderModelRecord represents a model exposed by a custom provider.
 type CustomProviderModelRecord struct {
-	ID            string    `json:"id"`
-	ProviderID    string    `json:"provider_id"`
-	DisplayName   string    `json:"display_name"`
-	ContextWindow int       `json:"context_window"`
-	MaxTokens     int       `json:"max_tokens"`
-	SupportsTools bool      `json:"supports_tools"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID             string    `json:"id"`
+	ProviderID     string    `json:"provider_id"`
+	DisplayName    string    `json:"display_name"`
+	ContextWindow  int       `json:"context_window"`
+	MaxTokens      int       `json:"max_tokens"`
+	SupportsTools  bool      `json:"supports_tools"`
+	SupportsImages bool      `json:"supports_images"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // CustomProviderWithModels holds a custom provider and its configured models.
@@ -135,6 +136,10 @@ INSERT INTO custom_providers (
 			if m.SupportsTools {
 				supportsToolsInt = 1
 			}
+			supportsImagesInt := 0
+			if m.SupportsImages {
+				supportsImagesInt = 1
+			}
 			modelCreated := m.CreatedAt
 			if modelCreated.IsZero() {
 				modelCreated = now
@@ -146,14 +151,15 @@ INSERT INTO custom_providers (
 
 			_, err := s.db.ExecContext(ctx, `
 INSERT INTO custom_provider_models (
-  id, provider_id, display_name, context_window, max_tokens, supports_tools, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  id, provider_id, display_name, context_window, max_tokens, supports_tools, supports_images, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				m.ID,
 				m.ProviderID,
 				m.DisplayName,
 				m.ContextWindow,
 				m.MaxTokens,
 				supportsToolsInt,
+				supportsImagesInt,
 				formatTimestamp(modelCreated),
 				formatTimestamp(modelUpdated),
 			)
@@ -216,7 +222,7 @@ WHERE id = ?`, id).Scan(
 
 func (s *Store) listCustomProviderModels(ctx context.Context, providerID string) ([]CustomProviderModelRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, provider_id, display_name, context_window, max_tokens, supports_tools, created_at, updated_at
+SELECT id, provider_id, display_name, context_window, max_tokens, supports_tools, supports_images, created_at, updated_at
 FROM custom_provider_models
 WHERE provider_id = ?
 ORDER BY id ASC`, providerID)
@@ -229,6 +235,7 @@ ORDER BY id ASC`, providerID)
 	for rows.Next() {
 		var m CustomProviderModelRecord
 		var supportsToolsInt int
+		var supportsImagesInt int
 		var createdStr, updatedStr string
 		if err := rows.Scan(
 			&m.ID,
@@ -237,12 +244,14 @@ ORDER BY id ASC`, providerID)
 			&m.ContextWindow,
 			&m.MaxTokens,
 			&supportsToolsInt,
+			&supportsImagesInt,
 			&createdStr,
 			&updatedStr,
 		); err != nil {
 			return nil, fmt.Errorf("scan custom provider model: %w", err)
 		}
 		m.SupportsTools = (supportsToolsInt == 1)
+		m.SupportsImages = (supportsImagesInt == 1)
 		m.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
 		m.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
 		models = append(models, m)
@@ -399,6 +408,10 @@ WHERE id = ?`,
 			if m.SupportsTools {
 				supportsToolsInt = 1
 			}
+			supportsImagesInt := 0
+			if m.SupportsImages {
+				supportsImagesInt = 1
+			}
 			modelCreated := m.CreatedAt
 			if modelCreated.IsZero() {
 				modelCreated = now
@@ -409,13 +422,14 @@ WHERE id = ?`,
 			}
 
 			_, err := s.db.ExecContext(ctx, `
-INSERT INTO custom_provider_models (provider_id, id, display_name, context_window, max_tokens, supports_tools, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO custom_provider_models (provider_id, id, display_name, context_window, max_tokens, supports_tools, supports_images, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(provider_id, id) DO UPDATE SET
     display_name = excluded.display_name,
     context_window = excluded.context_window,
     max_tokens = excluded.max_tokens,
     supports_tools = excluded.supports_tools,
+    supports_images = excluded.supports_images,
     updated_at = excluded.updated_at`,
 				m.ProviderID,
 				m.ID,
@@ -423,6 +437,7 @@ ON CONFLICT(provider_id, id) DO UPDATE SET
 				m.ContextWindow,
 				m.MaxTokens,
 				supportsToolsInt,
+				supportsImagesInt,
 				formatTimestamp(modelCreated),
 				formatTimestamp(modelUpdated),
 			)
@@ -488,7 +503,7 @@ func (s *Store) ListActiveCustomModels(ctx context.Context) ([]CustomProviderMod
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-SELECT m.id, m.provider_id, m.display_name, m.context_window, m.max_tokens, m.supports_tools, m.created_at, m.updated_at
+SELECT m.id, m.provider_id, m.display_name, m.context_window, m.max_tokens, m.supports_tools, m.supports_images, m.created_at, m.updated_at
 FROM custom_provider_models m
 JOIN custom_providers p ON m.provider_id = p.id
 WHERE p.enabled = 1
@@ -502,6 +517,7 @@ ORDER BY m.provider_id ASC, m.id ASC`)
 	for rows.Next() {
 		var m CustomProviderModelRecord
 		var supportsToolsInt int
+		var supportsImagesInt int
 		var createdStr, updatedStr string
 		if err := rows.Scan(
 			&m.ID,
@@ -510,12 +526,14 @@ ORDER BY m.provider_id ASC, m.id ASC`)
 			&m.ContextWindow,
 			&m.MaxTokens,
 			&supportsToolsInt,
+			&supportsImagesInt,
 			&createdStr,
 			&updatedStr,
 		); err != nil {
 			return nil, fmt.Errorf("scan active custom model: %w", err)
 		}
 		m.SupportsTools = (supportsToolsInt == 1)
+		m.SupportsImages = (supportsImagesInt == 1)
 		m.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdStr)
 		m.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedStr)
 		models = append(models, m)

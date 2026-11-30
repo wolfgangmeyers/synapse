@@ -116,6 +116,20 @@ Users can open Provider Settings, view built-in providers alongside user-configu
   - The child completes (or fails with a request-level error), never with an `clientAPIKey`/credential-resolution failure.
   - The parent receives the normal `subagent-completed-%`/`subagent-failed-%` mailbox notice and child result, identical to the built-in provider path.
 
+### Scenario: [DMP-008] User declares a custom model as image-capable
+- **User Goal**: Mark a custom provider model as image-capable so image attachments and image tool results reach the endpoint unstripped.
+- **Given**:
+  - The Provider Settings dialog is in Form View (Add/Edit).
+  - Each model row in the form view shows a per-model "Images" (supports images) checkbox and the remove button, kept out of the main list view.
+- **When**:
+  - User ticks the "Images" checkbox on a model row and saves the provider.
+  - A saved record is read back, including a pre-existing record written before the `supports_images` column existed.
+- **Then**:
+  - Save persists the flag: the POST/PUT request carries `supports_images`, and `GET /v1/custom-providers/:id` returns the saved model record with `supports_images: true`. (E2E: Playwright via GET /v1/custom-providers/:id.)
+  - With the flag set, the model registers an `ai.Model` whose `Input` contains `"image"`. (Go-tested: `TestCustomModels_SupportsImagesInput` — resolves the registered model's `Input`. The actual unstripped-image delivery on the wire — that no `(tool image omitted: model does not support images)` placeholder is substituted before the endpoint — is the plausibly-expected consequence but is NOT yet proven by any test; see current E2E matrix row.)
+  - Edge path — flag off: the model registers with `Input: ["text"]` only. Whether image blocks are then stripped exactly as today is inherited SDK behavior and is NOT yet proven by an explicit assertion.
+  - Persistence edge path: pre-existing records lacking the `supports_images` column read back with the flag off (default `0`), never silently flipped on. (Go-tested: `TestCustomProviders_SupportsImagesMigrationFromPreExistingDb`.)
+
 
 ---
 
@@ -130,5 +144,6 @@ Users can open Provider Settings, view built-in providers alongside user-configu
 | `DMP-005` | Agent turn execution via custom provider | **Missing — Playwright scenario not yet present** | **Gap**: no test case exists in `tests/e2e/dynamic-model-providers.spec.ts` today; see `tests/e2e/dynamic-model-providers.spec.ts` (covers DMP-001/002/003/004/006 only) |
 | `DMP-006` | Delete custom provider | `tests/e2e/dynamic-model-providers.spec.ts` | `deletes custom provider and cascades model removal from picker` |
 | `DMP-007` | Subagent launches from a keyless custom provider agent | `router-proxy/internal/managed/subagent_custom_provider_test.go` (Go integration; described above) | `TestSubagentCustomProviderChildReachesEndpoint` |
+| `DMP-008` | User declares a custom model as image-capable | `tests/e2e/dynamic-model-providers.spec.ts` (persist leg only) + Go integration (registration + migration legs) | `adds custom provider via mock endpoint, ticks per-model Images checkbox, saves, and asserts supports_images via GET /v1/custom-providers/:id` |
 
 > **Follow-up (deferred)**: a full Playwright e2e for DMP-007 (and the missing DMP-005 scenario) still needs a custom-provider SSE-driving harness today only supported for the Codex protocol; tracked here rather than faked.

@@ -85,6 +85,9 @@ func SyncCustomModelsToAI(ctx context.Context, s *store.Store) error {
 				MaxTokens:     maxTok,
 				Input:         []string{"text"},
 			}
+			if m.SupportsImages {
+				aiModel.Input = []string{"text", "image"}
+			}
 			ai.RegisterModel(aiModel)
 		}
 	}

@@ -553,6 +553,7 @@ export interface CustomProviderModel {
   context_window: number;
   max_tokens: number;
   supports_tools: boolean;
+  supports_images: boolean;
 }
 
 export interface CustomProvider {
@@ -581,6 +582,7 @@ export interface CreateCustomProviderRequest {
     context_window?: number;
     max_tokens?: number;
     supports_tools?: boolean;
+    supports_images?: boolean;
   }>;
 }
 
@@ -596,6 +598,7 @@ export interface UpdateCustomProviderRequest {
     context_window?: number;
     max_tokens?: number;
     supports_tools?: boolean;
+    supports_images?: boolean;
   }>;
 }
 

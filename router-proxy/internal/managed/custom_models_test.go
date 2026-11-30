@@ -2,12 +2,18 @@ package managed
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/reflexivity/mecha-developer/router-proxy/internal/crypto"
 	"github.com/reflexivity/mecha-developer/router-proxy/internal/store"
 	"github.com/sky-valley/pi/ai"
+	"github.com/sky-valley/pi/ai/providers"
 	"github.com/stretchr/testify/require"
 )
 
@@ -162,4 +168,168 @@ func TestCustomModels_CatalogAndResolve(t *testing.T) {
 	keylessAuthHeader := resolvedKeyless.Headers["Authorization"]
 	require.NotNil(t, keylessAuthHeader)
 	require.Equal(t, "Bearer none", *keylessAuthHeader)
+}
+
+func TestCustomModels_SupportsImagesInput(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "custom_models_supports_images_test.db")
+	s, err := store.Open(ctx, dbPath, store.Options{})
+	require.NoError(t, err)
+	defer s.Close()
+
+	provider := store.CustomProviderRecord{
+		ID:      "supports-images",
+		Label:   "Supports Images",
+		BaseURL: "http://127.0.0.1:11434/v1",
+		Enabled: true,
+	}
+	models := []store.CustomProviderModelRecord{
+		{
+			ID:             "vision-model",
+			DisplayName:    "Vision Model",
+			ContextWindow:  131072,
+			MaxTokens:      8192,
+			SupportsTools:  true,
+			SupportsImages: true,
+		},
+		{
+			ID:            "text-model",
+			DisplayName:   "Text Model",
+			ContextWindow: 131072,
+			MaxTokens:     8192,
+			SupportsTools: true,
+		},
+	}
+	err = s.CreateCustomProvider(ctx, provider, models)
+	require.NoError(t, err)
+
+	err = SyncCustomModelsToAI(ctx, s)
+	require.NoError(t, err)
+
+	resolvedVision, err := ResolveModel(store.ManagedModel{
+		Provider: "custom-supports-images",
+		ID:       "vision-model",
+	})
+	require.NoError(t, err)
+	require.Contains(t, resolvedVision.Input, "text")
+	require.Contains(t, resolvedVision.Input, "image")
+
+	resolvedText, err := ResolveModel(store.ManagedModel{
+		Provider: "custom-supports-images",
+		ID:       "text-model",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"text"}, resolvedText.Input)
+}
+
+func TestCustomModels_WireImagePassthroughToMockEndpoint(t *testing.T) {
+	var captureMu sync.Mutex
+	var captures [][]byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		captureMu.Lock()
+		captures = append(captures, body)
+		captureMu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "custom_models_wire_test.db")
+	s, err := store.Open(ctx, dbPath, store.Options{})
+	require.NoError(t, err)
+	defer s.Close()
+
+	provider := store.CustomProviderRecord{
+		ID:       "image-wire-passthrough",
+		Label:    "Image Wire Passthrough",
+		BaseURL:  server.URL + "/v1",
+		Protocol: "openai-compatible",
+		Enabled:  true,
+	}
+	models := []store.CustomProviderModelRecord{
+		{
+			ID:             "vision-model",
+			DisplayName:    "Vision Model",
+			ContextWindow:  131072,
+			MaxTokens:      8192,
+			SupportsTools:  true,
+			SupportsImages: true,
+		},
+		{
+			ID:            "text-model",
+			DisplayName:   "Text Model",
+			ContextWindow: 131072,
+			MaxTokens:     8192,
+			SupportsTools: true,
+		},
+	}
+	err = s.CreateCustomProvider(ctx, provider, models)
+	require.NoError(t, err)
+
+	err = SyncCustomModelsToAI(ctx, s)
+	require.NoError(t, err)
+
+	resolvedVision, err := ResolveModel(store.ManagedModel{
+		Provider: "custom-image-wire-passthrough",
+		ID:       "vision-model",
+	})
+	require.NoError(t, err)
+	require.Contains(t, resolvedVision.Input, "image")
+
+	resolvedText, err := ResolveModel(store.ManagedModel{
+		Provider: "custom-image-wire-passthrough",
+		ID:       "text-model",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"text"}, resolvedText.Input)
+
+	const pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	userMessage := ai.UserMessage{
+		Timestamp: time.Now().UnixMilli(),
+		Content: ai.ContentList{
+			ai.TextContent{Text: "Describe this image"},
+			ai.ImageContent{MimeType: "image/png", Data: pngData},
+		},
+	}
+	req := ai.TranscriptContext{
+		Messages: []ai.Message{userMessage},
+	}
+
+	drainStream := func(model *ai.Model) {
+		streamCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		opts := &providers.OpenAIOptions{}
+		opts.APIKey = "none"
+		stream := providers.StreamOpenAICompletions(streamCtx, model, req, opts)
+		for {
+			_, ok := stream.Next()
+			if !ok {
+				break
+			}
+		}
+	}
+
+	drainStream(resolvedVision)
+	drainStream(resolvedText)
+
+	captureMu.Lock()
+	defer captureMu.Unlock()
+	require.Len(t, captures, 2, "expected one request per model")
+
+	visionBody := string(captures[0])
+	require.Contains(t, visionBody, `"image_url"`, "image-capable model must send the image block on the wire")
+	require.Contains(t, visionBody, "image/png", "image-capable model must send the image media type on the wire")
+	require.NotContains(t, visionBody, "(image omitted", "image-capable model must not downgrade the image")
+
+	textBody := string(captures[1])
+	require.Contains(t, textBody, "(image omitted", "text-only model must downgrade the image to a placeholder")
+	require.NotContains(t, textBody, "image_url", "text-only model must not send the image block")
+	require.NotContains(t, textBody, "image/png", "text-only model must not send the image media type")
 }

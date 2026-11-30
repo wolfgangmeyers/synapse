@@ -260,3 +260,105 @@ test("Dynamic model providers: DMP-003 manual model entry on discovery failure &
     await new Promise<void>((resolve) => mockServer.close(() => resolve()));
   }
 });
+
+test("adds custom provider via mock endpoint, ticks per-model Images checkbox, saves, and asserts supports_images via GET /v1/custom-providers/:id", async ({ page }) => {
+  test.setTimeout(120_000);
+
+  // 1. Start an HTTP mock server listening on 127.0.0.1:0 responding to GET /v1/models (or /models)
+  const mockServer = http.createServer((req, res) => {
+    const url = req.url || "";
+    if (req.method === "GET" && (url === "/v1/models" || url === "/models")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: [
+            { id: "llama3.2:3b", object: "model" },
+            { id: "deepseek-r1:14b", object: "model" },
+          ],
+        })
+      );
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "not found" }));
+  });
+
+  await new Promise<void>((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+  const port = (mockServer.address() as { port: number }).port;
+
+  const f = await claudeWorkersHarness({}, { defaultModel: null });
+
+  try {
+    await f.open(page);
+
+    const openSettings = async () => {
+      await page.getByRole("button", { name: "Managed actions", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Provider settings", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Provider settings", exact: true });
+      await expect(dialog).toBeVisible();
+      return dialog;
+    };
+
+    // 2. Open Provider Settings modal
+    const settings = await openSettings();
+
+    // 3. Click "+ Add Custom Provider" to switch to Form View
+    const addBtn = settings.getByRole("button", { name: "+ Add Custom Provider" });
+    await expect(addBtn).toBeVisible();
+    await addBtn.click();
+
+    const nameInput = settings.getByLabel("Provider name");
+    const baseUrlInput = settings.getByLabel("Base URL");
+    await expect(nameInput).toBeVisible();
+    await expect(baseUrlInput).toBeVisible();
+
+    // 4. Fill in:
+    //    Name / Label: "Local Ollama"
+    //    Base URL: http://127.0.0.1:${port}/v1
+    await nameInput.fill("Local Ollama");
+    await baseUrlInput.fill(`http://127.0.0.1:${port}/v1`);
+
+    // 5. Click "Test & Discover Models"
+    const discoverBtn = settings.getByRole("button", { name: "Test & Discover Models" });
+    await expect(discoverBtn).toBeVisible();
+    await discoverBtn.click();
+
+    // 6. Wait for discovered models list to show llama3.2:3b and deepseek-r1:14b
+    await expect(settings.getByText("llama3.2:3b")).toBeVisible();
+    await expect(settings.getByText("deepseek-r1:14b")).toBeVisible();
+
+    // 7. Tick the per-model "Images" checkbox on the llama3.2:3b row
+    const imagesCheckbox = settings.getByLabel("Images support for llama3.2:3b");
+    await expect(imagesCheckbox).toBeVisible();
+    await imagesCheckbox.check();
+    await expect(imagesCheckbox).toBeChecked();
+
+    // 8. Click "Save Provider"
+    const saveBtn = settings.getByRole("button", { name: "Save Provider" });
+    await expect(saveBtn).toBeVisible();
+    await saveBtn.click();
+
+    // 9. Verify it returns to List View and shows "Local Ollama" with 2 models
+    await expect(settings.getByRole("heading", { name: "Custom Providers" })).toBeVisible();
+    await expect(settings.getByText("Local Ollama", { exact: true })).toBeVisible();
+    await expect(settings.getByText("2 models", { exact: false })).toBeVisible();
+
+    // 10. GET /v1/custom-providers/local-ollama and assert the saved model record carries supports_images: true
+    const resp = await f.request(page, "/v1/custom-providers/local-ollama");
+    expect(resp.status).toBe(200);
+    const provider = resp.body.custom_provider as {
+      id: string;
+      label: string;
+      models: Array<{ id: string; display_name: string; supports_images: boolean }>;
+    };
+    expect(provider.id).toBe("local-ollama");
+    expect(provider.label).toBe("Local Ollama");
+    expect(provider.models.find((m) => m.id === "llama3.2:3b")?.supports_images).toBe(true);
+    expect(provider.models.find((m) => m.id === "deepseek-r1:14b")?.supports_images).toBe(false);
+
+    expect(f.violations).toEqual([]);
+  } finally {
+    await f.close();
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+  }
+});
